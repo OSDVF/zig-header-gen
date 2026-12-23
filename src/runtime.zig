@@ -644,23 +644,6 @@ pub const TypeInfo = union(enum) {
         validateSymbolInSync(TypeInfo, std.builtin.Type, .{});
     }
 
-    usingnamespace blk: {
-        var uniqueIdCounter: usize = 0;
-
-        break :blk struct {
-            pub fn uniqueId(comptime T: type) usize {
-                _ = T;
-                comptime {
-                    const id = uniqueIdCounter;
-
-                    uniqueIdCounter += 1;
-
-                    return id;
-                }
-            }
-        };
-    };
-
     pub fn alloc(comptime T: type) *TypeInfoSingleton {
         _ = T;
         comptime var ptr = TypeInfoSingleton{};

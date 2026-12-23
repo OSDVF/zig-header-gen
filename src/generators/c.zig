@@ -1,5 +1,5 @@
 const std = @import("std");
-const Dir = std.fs.Dir;
+const Dir = std.Io.Dir;
 const FnMeta = std.builtin.Type.Fn;
 const StructMeta = std.builtin.Type.Struct;
 const EnumMeta = std.builtin.Type.Enum;
@@ -12,17 +12,19 @@ const Language = enum {
 
 pub fn C_Generator(comptime lang: Language) type {
     return struct {
-        file: std.fs.File,
+        out: std.Io.Writer.Allocating,
+        file: std.Io.File,
+        io: std.Io,
         currently_inside_args: bool,
         names: std.StringArrayHashMapUnmanaged([]const []const u8) = .empty,
 
         const Self = @This();
 
-        pub fn init(comptime src_file: []const u8, dst_dir: *Dir) Self {
-            const file = dst_dir.createFile(comptime filebase(src_file) ++ if (lang == .C) ".h" else ".hpp", .{}) catch
+        pub fn init(comptime src_file: []const u8, dst_dir: *Dir, io: std.Io) Self {
+            const file = dst_dir.createFile(io, comptime filebase(src_file) ++ if (lang == .C) ".h" else ".hpp", .{}) catch
                 @panic("Failed to create header file for source: " ++ src_file);
 
-            var res = Self{ .file = file, .currently_inside_args = false };
+            var res = Self{ .file = file, .io = io, .out = .init(std.heap.page_allocator), .currently_inside_args = false };
 
             // write the header's header, lol
             res.write("#ifndef _" ++ comptime filebase(src_file) ++ "_H\n\n#define _" ++ filebase(src_file) ++ "_H\n");
@@ -42,7 +44,9 @@ pub fn C_Generator(comptime lang: Language) type {
 
         pub fn deinit(self: *Self) void {
             self.write("\n#endif\n");
-            self.file.close();
+            self.file.writeStreamingAll(self.io, self.out.written()) catch unreachable;
+            self.file.close(self.io);
+            self.out.deinit();
         }
 
         pub fn gen_opaque(self: *Self, comptime name: []const u8) void {
@@ -54,7 +58,7 @@ pub fn C_Generator(comptime lang: Language) type {
         }
 
         pub fn gen_func(self: *Self, comptime name: []const u8, comptime meta: FnMeta, pointer: bool, names: ?[]const []const u8) void {
-            switch (meta.calling_convention) {
+            switch (meta.attrs.@"callconv") {
                 .naked => self.write("__attribute__((naked)) "),
                 .x86_stdcall => self.write("__attribute__((stdcall)) "),
                 .x86_fastcall => self.write("__attribute__((fastcall)) "),
@@ -72,15 +76,16 @@ pub fn C_Generator(comptime lang: Language) type {
             self.write(name ++ "(");
 
             self.currently_inside_args = true;
-            inline for (meta.params, 0..) |arg, i| {
-                self.writeType(arg.type.?, null);
+            inline for (meta.param_types, 0..) |maybe_arg, i| {
+                const arg = maybe_arg orelse continue;
+                self.writeType(arg, null);
                 if (names) |n| {
-                    self.file.writeAll(" ") catch unreachable;
-                    self.file.writeAll(n[i]) catch unreachable;
+                    self.write(" ");
+                    self.write(n[i]);
                 } else {
-                    self.file.writer().print(" arg{}", .{i}) catch unreachable;
+                    self.out.writer.print(" arg{}", .{i}) catch unreachable;
                 }
-                if (i != meta.params.len - 1)
+                if (i != meta.param_types.len - 1)
                     self.write(", ");
             }
             self.currently_inside_args = false;
@@ -99,10 +104,10 @@ pub fn C_Generator(comptime lang: Language) type {
 
             self.write(name ++ " {\n");
 
-            inline for (meta.fields) |field| {
+            inline for (meta.field_names, meta.field_types) |field_name, field_type| {
                 self.write("   ");
 
-                const info = @typeInfo(field.type);
+                const info = @typeInfo(field_type);
                 if (info == .@"fn") {
                     continue; //skip struct functions
                 }
@@ -116,20 +121,20 @@ pub fn C_Generator(comptime lang: Language) type {
                 }
                 if (inner == .@"fn") {
                     self.writeType(inner.@"fn".return_type.?, null);
-                    self.write(" (*" ++ field.name ++ ")");
-                    self.writeType(field.type, self.names.get(name ++ "." ++ field.name)); //writes just arguments
+                    self.write(" (*" ++ field_name ++ ")");
+                    self.writeType(field_type, self.names.get(name ++ "." ++ field_name)); //writes just arguments
                 } else {
                     if (info == .array) {
                         self.writeType(info.array.child, null);
                     } else {
-                        self.writeType(field.type, null);
+                        self.writeType(field_type, null);
                     }
 
-                    self.write(" " ++ field.name);
+                    self.write(" " ++ field_name);
                 }
 
                 if (info == .array) {
-                    _ = self.file.writer().print("[{}]", .{info.array.len}) catch unreachable;
+                    self.out.writer.print("[{}]", .{info.array.len}) catch unreachable;
                 }
 
                 self.write(";\n");
@@ -141,17 +146,17 @@ pub fn C_Generator(comptime lang: Language) type {
             self.write("enum " ++ name ++ " {\n");
 
             comptime var last = 0;
-            inline for (meta.fields, 0..) |field, i| {
-                self.write("    " ++ field.name);
+            inline for (meta.field_names, meta.field_values, 0..) |field_name, field_value, i| {
+                self.write("    " ++ field_name);
 
                 // if field value is unexpected/custom, manually define it
-                if ((i == 0 and field.value != 0) or (i > 0 and field.value > last + 1)) {
-                    _ = self.file.writer().print(" = {}", .{field.value}) catch unreachable;
+                if ((i == 0 and field_value != 0) or (i > 0 and field_value > last + 1)) {
+                    self.out.writer.print(" = {}", .{field_value}) catch unreachable;
                 }
 
                 self.write(",\n");
 
-                last = field.value;
+                last = field_value;
             }
 
             self.write("};\n\n");
@@ -162,10 +167,10 @@ pub fn C_Generator(comptime lang: Language) type {
 
             self.write(name ++ " {\n");
 
-            inline for (meta.fields) |field| {
+            inline for (meta.field_names, meta.field_types) |field_name, field_type| {
                 self.write("   ");
-                self.writeType(field.type, null);
-                self.write(" " ++ field.name ++ ";\n");
+                self.writeType(field_type, null);
+                self.write(" " ++ field_name ++ ";\n");
             }
             self.write("} " ++ name ++ "_t;\n\n");
         }
@@ -248,7 +253,7 @@ pub fn C_Generator(comptime lang: Language) type {
         }
 
         fn write(self: *Self, str: []const u8) void {
-            _ = self.file.writeAll(str) catch unreachable;
+            self.out.writer.writeAll(str) catch unreachable;
         }
     };
 }

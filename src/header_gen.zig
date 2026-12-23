@@ -1,7 +1,5 @@
 const std = @import("std");
 const builtin = std.builtin;
-const TypeInfo = builtin.Type;
-const Declaration = TypeInfo.Declaration;
 
 // Provided generators
 pub const C_Generator = @import("generators/c.zig").C_Generator;
@@ -18,39 +16,23 @@ const GeneratorInterface = struct {
     fn gen_union() void {}
 };
 
-fn includeSymbol(comptime decl: Declaration) bool {
-    if (decl.data == .Type) {
-        const T = decl.data.Type;
-        const info = @typeInfo(T);
-
-        return switch (info) {
-            .@"struct" => |s| s.layout == .Extern or s.layout == .Packed,
-            .@"union" => |u| u.layout == .Extern,
-            .@"enum" => |e| e.layout == .Extern,
-            else => false,
-        };
-    }
-
-    return false;
-}
-
 fn validateGenerator(comptime Generator: type) void {
     comptime {
-        const interface = @typeInfo(GeneratorInterface).@"struct".decls;
+        const interface = @typeInfo(GeneratorInterface).@"struct".decl_names;
 
         for (interface) |decl| {
-            if (@hasDecl(Generator, decl.name) == false) {
+            if (@hasDecl(Generator, decl) == false) {
                 @compileError("Generator: '" ++
                     @typeName(Generator) ++
                     "' is missing function: " ++
-                    decl.name);
+                    decl);
             }
         }
     }
 }
 
 pub fn HeaderGen(comptime S: type, comptime libname: []const u8, comptime libdir: []const u8) type {
-    const all_decls: []const Declaration = @typeInfo(S).@"struct".decls;
+    const all_decls: []const [:0]const u8 = @typeInfo(S).@"struct".decl_names;
     const source_file: []const u8 = libname ++ ".zig";
 
     return struct {
@@ -63,56 +45,56 @@ pub fn HeaderGen(comptime S: type, comptime libname: []const u8, comptime libdir
             return Self{};
         }
 
-        pub fn exec(self: Self, comptime Generator: type) void {
+        pub fn exec(self: Self, io: std.Io, comptime Generator: type) void {
             validateGenerator(Generator);
 
-            var cwd = std.fs.cwd();
-            cwd.makeDir(libdir) catch |e| switch (e) {
+            const cwd = std.Io.Dir.cwd();
+            cwd.createDir(io, libdir, .default_dir) catch |e| switch (e) {
                 error.PathAlreadyExists => {},
                 else => @panic("Failed to init headers folder"),
             };
 
-            var hdr_dir = cwd.openDir(libdir, .{}) catch @panic("Failed to open header dir");
-            defer hdr_dir.close();
+            var hdr_dir = cwd.openDir(io, libdir, .{}) catch @panic("Failed to open header dir");
+            defer hdr_dir.close(io);
 
-            var gen = Generator.init(source_file, &hdr_dir);
+            var gen = Generator.init(source_file, &hdr_dir, io);
             if (@hasField(Generator, "names")) {
                 gen.names = self.names;
             }
             defer gen.deinit();
 
             inline for (all_decls) |decl| {
-                const T = @TypeOf(@field(S, decl.name));
+                const T = @TypeOf(@field(S, decl));
                 comptime var info = @typeInfo(T);
                 if (info == .type) {
-                    info = @typeInfo(@field(S, decl.name));
+                    info = @typeInfo(@field(S, decl));
                 }
                 // iterate exported fns
                 switch (info) {
                     .@"fn" => {
                         const func = info.@"fn";
-                        gen.gen_func(decl.name, func, false, self.names.get(@typeName(S) ++ "." ++ decl.name) orelse self.names.get(decl.name));
+                        gen.gen_func(decl, func, false, self.names.get(@typeName(S) ++ "." ++ decl) orelse self.names.get(decl));
                         // iterate exported structs
                     },
                     .@"struct" => {
                         const layout = info.@"struct".layout;
                         if (layout == .@"extern" or layout == .@"packed") {
-                            gen.gen_struct(decl.name, info.@"struct");
+                            gen.gen_struct(decl, info.@"struct");
                         }
                     },
                     .@"union" => {
                         const layout = info.@"union".layout;
                         if (layout == .@"extern") {
-                            gen.gen_union(decl.name, info.@"union");
+                            gen.gen_union(decl, info.@"union");
                         }
                         // iterate exported enums
                         // do this first in case target lang needs enums defined before use
                     },
                     .@"enum" => {
-                        gen.gen_enum(decl.name, info.@"enum");
+                        gen.gen_enum(decl, info.@"enum");
                     },
                     .@"opaque" => {
-                        gen.gen_opaque(decl.name);
+                        gen.gen_opaque(decl);
                     },
                     else => {},
                 }
