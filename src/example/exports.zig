@@ -1,3 +1,4 @@
+const std = @import("std");
 const header_gen = @import("header_gen");
 
 export fn thing(one: usize, two: *LameType, three: [*]u16) bool {
@@ -6,7 +7,7 @@ export fn thing(one: usize, two: *LameType, three: [*]u16) bool {
     return one == 1;
 }
 
-export fn break_point(v: [*]u8) callconv(.Naked) void {
+export fn break_point(v: [*]u8) callconv(.naked) void {
     _ = v;
     @breakpoint();
 }
@@ -36,8 +37,10 @@ const LookMaAnEnum = enum(c_int) {
 };
 
 pub fn main() void {
-    comptime var gen = header_gen.HeaderGen(@This(), "lib").init();
+    comptime var gen = header_gen.HeaderGen(@This(), "lib", "zig-out/include").init();
+    const io = std.Options.debug_io;
 
-    gen.exec(header_gen.C_Generator);
-    gen.exec(header_gen.Ordered_Generator(header_gen.Python_Generator));
+    gen.exec(io, header_gen.C_Generator(.C));
+    // TODO: Ordered_Generator / Python_Generator still need a port of runtime.zig to Zig 0.17
+    // gen.exec(io, header_gen.Ordered_Generator(header_gen.Python_Generator));
 }

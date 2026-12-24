@@ -1,10 +1,8 @@
-const Builder = @import("std").build.Builder;
-
 const std = @import("std");
 
 // This build.zig is only used as an example of using header_gen
 
-pub fn build(b: *Builder) void {
+pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
 
     const mode = b.standardOptimizeOption(.{});
@@ -12,23 +10,17 @@ pub fn build(b: *Builder) void {
     // HEADER GEN BUILD STEP
     const exe = b.addExecutable(.{
         .name = "example",
-        .root_source_file = .{
-            .path = "src/example/exports.zig",
-        },
-        .main_mod_path = .{
-            .path = "src/",
-        },
-        .target = target,
-        .optimize = mode,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/example/exports.zig"),
+            .target = target,
+            .optimize = mode,
+        }),
     });
-    exe.addModule("header_gen", b.addModule(
-        "hedaer_gen",
-        .{
-            .source_file = .{
-                .path = "src/header_gen.zig",
-            },
-        },
-    ));
+    exe.use_llvm = true;
+    const header_gen_module = b.addModule("header_gen", .{
+        .root_source_file = b.path("src/header_gen.zig"),
+    });
+    exe.root_module.addImport("header_gen", header_gen_module);
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);
